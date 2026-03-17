@@ -1,0 +1,101 @@
+<?php
+require('../../config.php');
+require_login();
+
+$type = required_param('type', PARAM_ALPHA);
+$sql  = urldecode(required_param('sql', PARAM_RAW));
+
+global $DB, $CFG;
+
+if ($type === 'csv') {
+    export_csv($sql);
+} else if ($type === 'pdf') {
+    export_pdf($sql);
+}
+
+function export_csv($sql) {
+    global $DB;
+
+    $results = $DB->get_records_sql($sql);
+
+    header('Content-Type: text/csv');
+    header('Content-Disposition: attachment; filename="query_export.csv"');
+
+    $out = fopen('php://output', 'w');
+
+    if ($results) {
+        $first = reset($results);
+        fputcsv($out, array_keys((array)$first));
+
+        foreach ($results as $row) {
+            fputcsv($out, (array)$row);
+        }
+    }
+
+    fclose($out);
+    exit;
+}
+
+function export_pdf($sql) {
+    global $DB, $CFG;
+
+    require_once($CFG->libdir . '/pdflib.php');
+
+    $results = $DB->get_records_sql($sql);
+
+    $pdf = new pdf();
+    $pdf->SetTitle('SQL Query Export');
+    $pdf->AddPage();
+
+    // PDF settings for wide tables
+    $pdf->SetFont('helvetica', '', 8);
+    $pdf->setCellPaddings(1, 1, 1, 1);
+    $pdf->setCellMargins(0, 0, 0, 0);
+    $pdf->SetAutoPageBreak(true, 10);
+
+    // CSS for table
+    $html = '
+    <style>
+    table {
+        width: 100%;
+        border-collapse: collapse;
+        font-size: 8px;
+    }
+    th, td {
+        border: 1px solid #000;
+        padding: 3px;
+        word-wrap: break-word;
+    }
+    </style>
+    <h2>SQL Query Export</h2>';
+
+    if ($results) {
+        $first = reset($results);
+        $columns = array_keys((array)$first);
+
+        $html .= '<table><tr>';
+        foreach ($columns as $col) {
+            $html .= '<th>' . s($col) . '</th>';
+        }
+        $html .= '</tr>';
+
+        foreach ($results as $row) {
+            $row = (array)$row;
+            $html .= '<tr>';
+            foreach ($columns as $col) {
+                $value = isset($row[$col]) ? $row[$col] : '';
+                $html .= '<td>' . s($value) . '</td>';
+            }
+            $html .= '</tr>';
+        }
+
+        $html .= '</table>';
+    }
+
+    // Important: allow scaling & page breaks
+    $pdf->writeHTML($html, true, false, true, false, '');
+
+    $pdf->Output('query_export.pdf', 'D');
+    exit;
+}
+

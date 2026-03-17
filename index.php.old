@@ -1,0 +1,215 @@
+<?php
+require('../../config.php');
+
+require_login();
+$context = context_system::instance();
+require_capability('report/sqlrunner:view', $context);
+
+$PAGE->set_context($context);
+$PAGE->set_url('/report/sqlrunner/index.php');
+$PAGE->set_title(get_string('pluginname', 'report_sqlrunner'));
+$PAGE->set_heading(get_string('pluginname', 'report_sqlrunner'));
+$PAGE->set_cacheable(false);
+
+require_once($CFG->dirroot . '/report/sqlrunner/classes/form/sql_form.php');
+use report_sqlrunner\form\sql_form;
+
+echo $OUTPUT->header();
+
+global $DB;
+
+/* ============================================================
+   1. Load saved queries
+   ============================================================ */
+$saved = $DB->get_records('report_sqlrunner_queries', null, 'name ASC');
+
+$loadid = optional_param('loadquery', 0, PARAM_INT);
+$prefill = null;
+
+/* ============================================================
+   2. Handle Load / Edit / Delete BEFORE creating the form
+   ============================================================ */
+
+// EDIT
+if (optional_param('editbutton', null, PARAM_RAW) && $loadid) {
+    $prefill = $DB->get_record('report_sqlrunner_queries', ['id' => $loadid]);
+}
+
+// DELETE
+if (optional_param('deletebutton', null, PARAM_RAW)) {
+    $deleteid = $loadid ?: optional_param('savedqueryid', 0, PARAM_INT);
+    if ($deleteid) {
+        $DB->delete_records('report_sqlrunner_queries', ['id' => $deleteid]);
+        echo $OUTPUT->notification('Saved query deleted.', 'success');
+        redirect(new moodle_url('/report/sqlrunner/index.php'));
+    }
+}
+
+// LOAD
+if (optional_param('loadbutton', null, PARAM_RAW) && $loadid) {
+    $prefill = $DB->get_record('report_sqlrunner_queries', ['id' => $loadid]);
+}
+
+/* ============================================================
+   3. Create the form
+   ============================================================ */
+$mform = new sql_form();
+
+/* ============================================================
+   4. Prefill form if loading/editing
+   ============================================================ */
+if ($prefill) {
+    $mform->set_data([
+        'query' => $prefill->querytext,
+        'savename' => $prefill->name,
+        'savedqueryid' => $prefill->id
+    ]);
+}
+
+/* ============================================================
+   5. Show Saved Query Toolbar ONLY if form is NOT submitted
+   ============================================================ */
+if (!$mform->is_submitted() && $saved) {
+
+    $options = ['' => 'Select saved query'];
+    foreach ($saved as $s) {
+        $options[$s->id] = $s->name;
+    }
+
+    echo html_writer::start_tag('form', [
+        'method' => 'post',
+        'style' => 'display:flex; align-items:center; gap:10px; margin-top:15px;'
+    ]);
+
+    echo html_writer::select($options, 'loadquery', '', null);
+
+    echo html_writer::empty_tag('input', [
+        'type' => 'submit',
+        'name' => 'loadbutton',
+        'value' => 'Load',
+        'class' => 'btn btn-primary'
+    ]);
+
+    echo html_writer::empty_tag('input', [
+        'type' => 'submit',
+        'name' => 'editbutton',
+        'value' => 'Edit',
+        'class' => 'btn btn-secondary'
+    ]);
+
+    echo html_writer::empty_tag('input', [
+        'type' => 'submit',
+        'name' => 'deletebutton',
+        'value' => 'Delete',
+        'class' => 'btn btn-danger',
+	'onclick' => "return confirm('Are you sure you want to delete this query?');"
+    ]);
+
+    echo html_writer::end_tag('form');
+}
+
+/* ============================================================
+   6. Process form submission (Run / Save)
+   ============================================================ */
+if ($data = $mform->get_data()) {
+
+    $query = trim($data->query);
+
+    /* ---------- SAVE ---------- */
+    if (!empty($data->savequery)) {
+
+        if (!empty($data->savename)) {
+
+            if (!empty($data->savedqueryid)) {
+                // UPDATE existing
+                $existing = $DB->get_record('report_sqlrunner_queries', ['id' => $data->savedqueryid]);
+                if ($existing) {
+                    $existing->name = $data->savename;
+                    $existing->querytext = $query;
+                    $existing->timemodified = time();
+                    $DB->update_record('report_sqlrunner_queries', $existing);
+                    echo $OUTPUT->notification('Query updated successfully', 'success');
+                }
+            } else {
+                // INSERT new
+                $record = new stdClass();
+                $record->name = $data->savename;
+                $record->querytext = $query;
+                $record->timecreated = time();
+                $record->timemodified = time();
+                $DB->insert_record('report_sqlrunner_queries', $record);
+                echo $OUTPUT->notification('Query saved successfully', 'success');
+            }
+
+        } else {
+            echo $OUTPUT->notification('Please enter a name before saving.', 'error');
+        }
+    }
+
+    /* ---------- RUN QUERY ---------- */
+        $lower = strtolower($query);
+
+    if (strpos($lower, 'select') !== 0) {
+        echo $OUTPUT->notification('Only SELECT queries are allowed.', 'error');
+
+    } else {
+
+        $blocked = ['delete', 'update', 'insert', 'drop', 'alter', 'truncate'];
+        $dangerous = false;
+
+        foreach ($blocked as $word) {
+            if (preg_match('/\b' . $word . '\b/i', $query)) {
+                $dangerous = true;
+                break;
+            }
+        }
+
+        if ($dangerous) {
+            echo $OUTPUT->notification('Dangerous SQL keyword detected.', 'error');
+
+        } else {
+            try {
+                $results = $DB->get_records_sql($query);
+
+                if ($results) {
+                    $first = reset($results);
+                    $columns = array_keys((array)$first);
+
+                    $table = new html_table();
+                    $table->head = $columns;
+
+                    foreach ($results as $row) {
+                        $row = (array)$row;
+                        $table->data[] = array_map('s', array_values($row));
+                    }
+
+                    echo html_writer::table($table);
+
+                } else {
+                    echo $OUTPUT->notification('No results found.', 'info');
+                }
+
+            } catch (Exception $e) {
+                echo $OUTPUT->notification('Error running query: ' . $e->getMessage(), 'error');
+            }
+        }
+    }
+    // Back button
+    echo html_writer::tag('p',
+        html_writer::link(
+            new moodle_url('/report/sqlrunner/index.php'),
+            'Back to query form',
+            ['class' => 'btn btn-secondary']
+        ),
+        ['style' => 'margin-top:20px;']
+    );
+
+} else {
+    /* ============================================================
+       7. Display form
+       ============================================================ */
+    $mform->display();
+}
+
+echo $OUTPUT->footer();
+
